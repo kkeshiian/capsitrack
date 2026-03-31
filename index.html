@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CapsiTrack - Greenhouse Monitoring</title>
+  <meta name="description" content="Monitoring 5 greenhouse dalam kartu sensor dan chart" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <style>
+    :root {
+      color-scheme: dark;
+    }
+
+    body {
+      font-family: "Outfit", sans-serif;
+      min-height: 100vh;
+      background:
+        linear-gradient(120deg, rgba(5, 22, 11, 0.84), rgba(14, 35, 20, 0.74)),
+        url("https://images.unsplash.com/photo-1448375240586-882707db888b?auto=format&fit=crop&w=1920&q=80") center/cover fixed;
+    }
+
+    .glass {
+      background: rgba(22, 31, 24, 0.5);
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      backdrop-filter: blur(12px);
+      -webkit-backdrop-filter: blur(12px);
+    }
+
+    .sensor-pill {
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      background: rgba(255, 255, 255, 0.08);
+      border-radius: 9999px;
+      padding: 0.3rem 0.6rem;
+      font-size: 0.7rem;
+      line-height: 1;
+      color: #d8fce5;
+      white-space: nowrap;
+    }
+
+    @media (max-width: 768px) {
+      body {
+        background-attachment: scroll;
+      }
+    }
+  </style>
+</head>
+<body class="text-slate-100">
+  <main class="mx-auto w-full max-w-7xl px-4 py-5 md:px-8 md:py-8">
+    <header class="glass rounded-2xl px-4 py-4 md:px-6">
+      <div class="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <div>
+          <p class="text-xs uppercase tracking-[0.2em] text-slate-300">Capsona Unit</p>
+          <h1 class="text-xl font-semibold md:text-3xl">Greenhouse Sensor Monitoring</h1>
+        </div>
+        <p id="lastUpdate" class="text-xs text-slate-300">Update terakhir: menunggu data</p>
+      </div>
+    </header>
+
+    <section class="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3" id="cardGrid"></section>
+  </main>
+
+  <script>
+    const GREENHOUSE_IDS = ["GH-01", "GH-02", "GH-03", "GH-04", "GH-05"];
+    const greenhouseData = {};
+    const chartMap = {};
+    const historyMap = {};
+    const maxHistory = 18;
+
+    const ui = {
+      cardGrid: document.getElementById("cardGrid"),
+      lastUpdate: document.getElementById("lastUpdate")
+    };
+
+    function clamp(num, min, max) {
+      return Math.min(Math.max(num, min), max);
+    }
+
+    function randomRange(min, max, fixed = 2) {
+      const value = Math.random() * (max - min) + min;
+      return Number(value.toFixed(fixed));
+    }
+
+    function seedData() {
+      GREENHOUSE_IDS.forEach((id, index) => {
+        greenhouseData[id] = {
+          greenhouse: id,
+          temp: 23 + index * 0.5,
+          humidity: 68 + index,
+          ph: 5.9 + index * 0.08,
+          ec: 1.5 + index * 0.09,
+          water: 85 - index * 4,
+          light: 620 + index * 30,
+          updatedAt: new Date().toISOString()
+        };
+        historyMap[id] = [];
+      });
+    }
+
+    function cardTemplate(id) {
+      const suffix = id.replace("GH-", "");
+      return `
+        <article class="glass rounded-2xl p-4 md:p-5">
+          <div class="mb-3 flex items-center justify-between">
+            <h2 class="text-lg font-semibold">${id}</h2>
+            <span class="rounded-full border border-emerald-300/60 bg-emerald-400/20 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-emerald-100">Live</span>
+          </div>
+
+          <div class="mb-4 flex flex-wrap gap-2">
+            <span class="sensor-pill" id="temp-${suffix}">Temp: -- C</span>
+            <span class="sensor-pill" id="humidity-${suffix}">Hum: -- %</span>
+            <span class="sensor-pill" id="ph-${suffix}">pH: --</span>
+            <span class="sensor-pill" id="ec-${suffix}">EC: --</span>
+            <span class="sensor-pill" id="water-${suffix}">Water: -- %</span>
+          </div>
+
+          <div class="h-56">
+            <canvas id="chart-${suffix}"></canvas>
+          </div>
+        </article>
+      `;
+    }
+
+    function renderCards() {
+      ui.cardGrid.innerHTML = GREENHOUSE_IDS.map((id) => cardTemplate(id)).join("");
+    }
+
+    function setSensorText(id) {
+      const suffix = id.replace("GH-", "");
+      const item = greenhouseData[id];
+      document.getElementById(`temp-${suffix}`).textContent = `Temp: ${item.temp.toFixed(1)} C`;
+      document.getElementById(`humidity-${suffix}`).textContent = `Hum: ${item.humidity.toFixed(1)} %`;
+      document.getElementById(`ph-${suffix}`).textContent = `pH: ${item.ph.toFixed(2)}`;
+      document.getElementById(`ec-${suffix}`).textContent = `EC: ${item.ec.toFixed(2)}`;
+      document.getElementById(`water-${suffix}`).textContent = `Water: ${item.water.toFixed(0)} %`;
+    }
+
+    function createChart(id) {
+      const suffix = id.replace("GH-", "");
+      const ctx = document.getElementById(`chart-${suffix}`);
+
+      chartMap[id] = new Chart(ctx, {
+        type: "line",
+        data: {
+          labels: [],
+          datasets: [
+            {
+              label: "Temp",
+              data: [],
+              borderColor: "#facc15",
+              backgroundColor: "rgba(250, 204, 21, .2)",
+              yAxisID: "yClimate",
+              tension: 0.35,
+              pointRadius: 1.6
+            },
+            {
+              label: "Hum",
+              data: [],
+              borderColor: "#67e8f9",
+              backgroundColor: "rgba(103, 232, 249, .2)",
+              yAxisID: "yClimate",
+              tension: 0.35,
+              pointRadius: 1.6
+            },
+            {
+              label: "pH",
+              data: [],
+              borderColor: "#a3e635",
+              backgroundColor: "rgba(163, 230, 53, .2)",
+              yAxisID: "yNutrient",
+              tension: 0.35,
+              pointRadius: 1.6
+            },
+            {
+              label: "EC",
+              data: [],
+              borderColor: "#f472b6",
+              backgroundColor: "rgba(244, 114, 182, .2)",
+              yAxisID: "yNutrient",
+              tension: 0.35,
+              pointRadius: 1.6
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: {
+            mode: "index",
+            intersect: false
+          },
+          plugins: {
+            legend: {
+              labels: {
+                boxWidth: 8,
+                boxHeight: 8,
+                font: { size: 10 }
+              }
+            }
+          },
+          scales: {
+            x: {
+              ticks: { maxTicksLimit: 5 },
+              grid: { color: "rgba(255,255,255,.08)" }
+            },
+            yClimate: {
+              type: "linear",
+              position: "left",
+              min: 20,
+              max: 95,
+              grid: { color: "rgba(255,255,255,.08)" }
+            },
+            yNutrient: {
+              type: "linear",
+              position: "right",
+              min: 0,
+              max: 8,
+              grid: { drawOnChartArea: false }
+            }
+          }
+        }
+      });
+    }
+
+    function initCharts() {
+      Chart.defaults.color = "rgba(226, 232, 240, .92)";
+      Chart.defaults.borderColor = "rgba(255, 255, 255, .1)";
+      GREENHOUSE_IDS.forEach((id) => createChart(id));
+    }
+
+    function pushHistory(id, timestamp) {
+      const item = greenhouseData[id];
+      const history = historyMap[id];
+
+      history.push({
+        timestamp,
+        temp: Number(item.temp.toFixed(2)),
+        humidity: Number(item.humidity.toFixed(2)),
+        ph: Number(item.ph.toFixed(2)),
+        ec: Number(item.ec.toFixed(2))
+      });
+
+      if (history.length > maxHistory) history.shift();
+
+      const chart = chartMap[id];
+      chart.data.labels = history.map((point) => point.timestamp);
+      chart.data.datasets[0].data = history.map((point) => point.temp);
+      chart.data.datasets[1].data = history.map((point) => point.humidity);
+      chart.data.datasets[2].data = history.map((point) => point.ph);
+      chart.data.datasets[3].data = history.map((point) => point.ec);
+      chart.update("none");
+    }
+
+    function simulateStep() {
+      GREENHOUSE_IDS.forEach((id) => {
+        const prev = greenhouseData[id];
+
+        greenhouseData[id] = {
+          greenhouse: id,
+          temp: clamp(prev.temp + randomRange(-0.35, 0.35), 20, 32),
+          humidity: clamp(prev.humidity + randomRange(-1.8, 1.8), 55, 90),
+          ph: clamp(prev.ph + randomRange(-0.08, 0.08, 3), 5.6, 6.8),
+          ec: clamp(prev.ec + randomRange(-0.06, 0.06, 3), 1.1, 2.5),
+          water: clamp(prev.water + randomRange(-1.4, 0.8), 35, 100),
+          light: clamp(prev.light + randomRange(-20, 20, 1), 380, 900),
+          updatedAt: new Date().toISOString()
+        };
+
+        setSensorText(id);
+      });
+
+      const timestamp = new Date().toLocaleTimeString("id-ID", {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit"
+      });
+
+      GREENHOUSE_IDS.forEach((id) => pushHistory(id, timestamp));
+      ui.lastUpdate.textContent = `Update terakhir: ${new Date().toLocaleTimeString("id-ID")}`;
+    }
+
+    seedData();
+    renderCards();
+    initCharts();
+    simulateStep();
+    setInterval(simulateStep, 2200);
+  </script>
+</body>
+</html>
